@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<title>ascii</title>
+<title>manon-estv</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
@@ -114,7 +114,6 @@ function play(dir = 0) {
   latest = null;
   const item = list[cur];
   try { sessionStorage.setItem('ascii', item.id); } catch {}  // retrouvée après un rechargement, sans toucher l'URL
-  document.title = item.title;
   canvas.style.cursor = item.cursor || (item.interactive ? 'crosshair' : 'default');
   queue = [];
   sid = Math.random().toString(36).slice(2);
