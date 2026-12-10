@@ -153,8 +153,13 @@ function push(k, [x, y]) {
   else queue.push([k, x, y]);
   pump();
 }
+const INPUT_MS = 40;  // au plus ~25 envois/s : assez fin pour 30 images/s, léger pour le téléphone et le serveur
+let lastSend = 0, pumpTimer = 0;
 async function pump() {
-  if (inflight || !queue.length) return;
+  if (inflight || !queue.length || pumpTimer) return;
+  const wait = lastSend + INPUT_MS - performance.now();
+  if (wait > 0) { pumpTimer = setTimeout(() => { pumpTimer = 0; pump(); }, wait); return; }
+  lastSend = performance.now();
   inflight = true;
   const batch = queue.map(([k, x, y]) => [k, +x.toFixed(2), +y.toFixed(2)]);
   queue = [];

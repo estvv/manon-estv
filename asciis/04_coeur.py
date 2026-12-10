@@ -26,7 +26,7 @@ def _f(x, y, z):
 
 def _build():
     """Nuage de points sur la surface : on part du centre dans chaque direction et on cherche le bord."""
-    nt, npp = 260, 520
+    nt, npp = 150, 300  # ≈ 45 000 points : assez dense pour un écran, 3× moins cher que 135 000
     th = np.linspace(0.01, math.pi - 0.01, nt)[:, None]
     ph = np.linspace(0, math.tau, npp, endpoint=False)[None, :] + (np.arange(nt)[:, None] % 2) * (math.pi / npp)
     d = np.stack([np.sin(th) * np.cos(ph), np.sin(th) * np.sin(ph) * np.ones_like(ph), np.cos(th) * np.ones_like(ph)], -1).reshape(-1, 3)
