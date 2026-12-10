@@ -9,15 +9,14 @@ services:
       - caddy_net
     environment:
       - APP_COMMIT=${APP_COMMIT:-dev}
-      - MAX_STREAMS=${MAX_STREAMS:-16}
     read_only: true
     security_opt:
       - no-new-privileges:true
     deploy:
       resources:
         limits:
-          memory: 256M
-          cpus: '1.0'
+          memory: 64M
+          cpus: '0.5'
 
 networks:
   caddy_net:

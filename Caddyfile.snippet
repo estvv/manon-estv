@@ -1,10 +1,10 @@
 # À coller dans /etc/caddy/Caddyfile sur le VPS, puis :
 #   docker exec caddy-router caddy reload --config /etc/caddy/Caddyfile
 #
-# Pas de « encode » : le serveur compresse déjà lui-même ses flux d'images.
-# flush_interval -1 : les images (Server-Sent Events) partent tout de suite.
+# flush_interval -1 : les messages de rechargement (Server-Sent Events) partent tout de suite.
 
 manon.estv.fr {
+    encode gzip
     reverse_proxy manon-estv:8000 {
         flush_interval -1
     }

@@ -1,5 +1,6 @@
 import importlib.util
 import inspect
+import json
 import sys
 import threading
 import time
@@ -145,3 +146,20 @@ def call_render(mod, t, cols, rows, aspect, ctl):
     if _accepts_ctl[key]:
         return mod.render(t, cols, rows, aspect, ctl=ctl)
     return mod.render(t, cols, rows, aspect)
+
+
+def frame_json(grid, cols, rows, vibrate=None):
+    """Une image -> JSON compact : texte (cols*rows caractères) + couleurs hex des cellules non vides."""
+    chars = [" "] * (cols * rows)
+    colors = []
+    for i in sorted(grid):
+        if 0 <= i < cols * rows:
+            ch, (r, g, b) = grid[i]
+            if ch == " ":
+                continue
+            chars[i] = ch
+            colors.append(f"{int(r):02x}{int(g):02x}{int(b):02x}")
+    frame = {"w": cols, "h": rows, "t": "".join(chars), "c": "".join(colors)}
+    if vibrate:
+        frame["v"] = vibrate
+    return json.dumps(frame, ensure_ascii=False)

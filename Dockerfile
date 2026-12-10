@@ -1,15 +1,12 @@
-# Le site : un serveur Python (stdlib + numpy) qui calcule les animations
-# ASCII et les envoie au navigateur. Alpine : wget (busybox) pour /health.
+# Le site : un petit serveur Python (stdlib seule) qui sert la page et les
+# fichiers asciis/*.py ; le navigateur les exécute lui-même (Pyodide).
+# Alpine : wget (busybox) pour /health.
 FROM python:3.13-alpine
 
 ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install -r requirements.txt
 
 COPY server.py ./
 COPY asciis/ asciis/

@@ -36,14 +36,16 @@
 </nav>
 <canvas id="c"></canvas>
 <script>
-// Affichage seulement : chaque image est calculée en Python (server.py + asciis/*.py).
+// Chaque image est calculée en Python, dans le navigateur : worker.js exécute asciis/*.py avec Pyodide.
+// Cette page ne fait que dessiner les images et transmettre clics et glisser.
 const FONT = 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
 const GLYPHS = '!<>-_\\/[]{}=+*^?#%&@$;:';
 const OUT_MS = 320, IN_MS = 480;          // durée de la transition (sortie / entrée)
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 
-let list = [], cur = 0, es = null, sid = '';
+let list = [], cur = 0, playing = false;
+const worker = new Worker('/worker.js', { type: 'module' });   // démarre Python tout de suite, pendant que la page se met en place
 let geo = null;                 // géométrie de la grille
 let latest = null, firstAt = 0; // dernière image reçue, heure de la première du flux
 let trans = null;               // { from, t0, dir }
@@ -87,17 +89,37 @@ function drawFrame(f, scramble, alpha, shift) {
   ctx.globalAlpha = 1;
 }
 
+// Pendant le premier chargement de Python (quelques secondes) : un cœur qui bat doucement.
+let bootError = '';
+function loadingFrame(now) {
+  const w = geo.cols, h = geo.rows, t = Array(w * h).fill(' ');
+  const lines = bootError ? ['impossible de charger', bootError.slice(0, w - 2)]
+    : ['♥', '', 'chargement' + '.'.repeat(1 + ((now / 400) | 0) % 3).padEnd(3)];
+  const y0 = (h / 2 - lines.length / 2) | 0;
+  let c = '';
+  const pulse = 0.55 + 0.45 * Math.abs(Math.sin(now / 420));
+  lines.forEach((line, j) => {
+    const x0 = ((w - line.length) / 2) | 0;
+    for (let i = 0; i < line.length; i++) if (line[i] !== ' ') {
+      t[(y0 + j) * w + x0 + i] = line[i];
+      const v = j === 0 && !bootError ? [255 * pulse, 70 * pulse, 130 * pulse] : [120, 120, 120];
+      c += v.map(n => Math.round(n).toString(16).padStart(2, '0')).join('');
+    }
+  });
+  return { w, h, t: t.join(''), c };
+}
+
 function loop(now) {
   requestAnimationFrame(loop);
   const outK = trans ? (now - trans.t0) / OUT_MS : 1;
-  if (!dirty && !trans) return;
+  if (!dirty && !trans && list.length) return;
   dirty = false;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   if (trans && outK < 1) {                         // sortie : l'ancienne image se brouille
     drawFrame(trans.from, outK, 1 - outK * 0.8, -trans.dir * outK * 8);
     return;
   }
-  if (!latest) return;
+  if (!latest) { if (!list.length) drawFrame(loadingFrame(now), 0, 1, 0); return; }
   let inK = 1;
   if (trans) {                                     // entrée : la nouvelle se recompose
     inK = Math.min(1, (now - Math.max(firstAt, trans.t0 + OUT_MS)) / IN_MS);
@@ -106,27 +128,39 @@ function loop(now) {
   drawFrame(latest, 1 - inK, 0.25 + 0.75 * inK, trans ? trans.dir * (1 - inK) * 8 : 0);
 }
 
-/* ───── flux d'images ───── */
+/* ───── images calculées par le worker ───── */
 function play(dir = 0) {
-  if (es) es.close();
   if (!list.length) return;
   if (dir && latest) trans = { from: latest, t0: performance.now(), dir };
   latest = null;
   const item = list[cur];
   try { sessionStorage.setItem('ascii', item.id); } catch {}  // retrouvée après un rechargement, sans toucher l'URL
   canvas.style.cursor = item.cursor || (item.interactive ? 'crosshair' : 'default');
-  queue = [];
-  sid = Math.random().toString(36).slice(2);
-  const q = new URLSearchParams({ id: item.id, cols: geo.cols, rows: geo.rows, aspect: (geo.lh / geo.cw).toFixed(3), sid });
-  es = new EventSource('/stream?' + q);
-  es.onmessage = e => {
+  playing = true;
+  worker.postMessage({ type: 'start', id: item.id, cols: geo.cols, rows: geo.rows, aspect: geo.lh / geo.cw });
+}
+let started = false;
+worker.onerror = e => { bootError = e.message || 'erreur du worker'; console.error(e); };
+worker.onmessage = ({ data: m }) => {
+  if (m.type === 'frame') {
+    if (!playing) return;
     if (!latest) firstAt = performance.now();
-    latest = JSON.parse(e.data);
+    latest = JSON.parse(m.data);
     dirty = true;
     // vibration demandée par l'animation (Android ; iOS ne la permet pas)
     if (latest.v && navigator.vibrate && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate(latest.v);
-  };
-}
+  } else if (m.type === 'list') {
+    const id = started ? list[cur]?.id : (() => { try { return sessionStorage.getItem('ascii'); } catch { return null; } })();
+    list = m.list;
+    const i = list.findIndex(x => x.id === id);
+    cur = i >= 0 ? i : Math.max(0, Math.min(cur, list.length - 1));
+    started = true;
+    if (!document.hidden) play();
+  } else if (m.type === 'error') {
+    console.error(m.message);
+    if (!list.length) bootError = m.message.split('\n')[0];
+  }
+};
 
 function go(step) {
   if (!list.length) return;
@@ -142,29 +176,12 @@ addEventListener('keydown', e => {
   if (e.key === 'ArrowRight') go(1);
 });
 
-// Toutes les entrées vont à l'animation (seules les flèches changent d'animation).
-// Envoi par lots, un à la fois, pour garder l'ordre ; les « move » consécutifs sont fusionnés.
+// Toutes les entrées vont à l'animation (seules les flèches changent d'animation),
+// directement au worker : pas d'aller-retour réseau.
 const cell = e => [(e.clientX - geo.x0) / geo.cw, (e.clientY - geo.y0) / geo.lh];
-let queue = [], inflight = false, down = false;
+let down = false;
 function push(k, [x, y]) {
-  const last = queue[queue.length - 1];
-  if (k === 'move' && last && last[0] === 'move') queue[queue.length - 1] = [k, x, y];
-  else queue.push([k, x, y]);
-  pump();
-}
-const INPUT_MS = 40;  // au plus ~25 envois/s : assez fin pour 30 images/s, léger pour le téléphone et le serveur
-let lastSend = 0, pumpTimer = 0;
-async function pump() {
-  if (inflight || !queue.length || pumpTimer) return;
-  const wait = lastSend + INPUT_MS - performance.now();
-  if (wait > 0) { pumpTimer = setTimeout(() => { pumpTimer = 0; pump(); }, wait); return; }
-  lastSend = performance.now();
-  inflight = true;
-  const batch = queue.map(([k, x, y]) => [k, +x.toFixed(2), +y.toFixed(2)]);
-  queue = [];
-  try { await fetch('/input?sid=' + sid, { method: 'POST', body: JSON.stringify(batch), keepalive: true }); } catch {}
-  inflight = false;
-  pump();
+  if (playing) worker.postMessage({ type: 'input', batch: JSON.stringify([[k, x, y]]) });
 }
 canvas.addEventListener('pointerdown', e => {
   down = true;
@@ -196,42 +213,27 @@ addEventListener('resize', () => {
   }, 250);
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { if (es) es.close(); es = null; }
+  if (document.hidden) { playing = false; worker.postMessage({ type: 'stop' }); }
   else play();
 });
 
 /* ───── rechargement auto : le serveur prévient quand un fichier change ───── */
-async function refreshList() {
-  const id = list[cur]?.id;
-  list = await (await fetch('/api/list')).json();
-  const i = list.findIndex(x => x.id === id);
-  cur = i >= 0 ? i : Math.min(cur, list.length - 1);
-  play();
-}
 function live() {
   let boot = null;
   const src = new EventSource('/live');
   src.onmessage = e => {
     const m = JSON.parse(e.data);
-    if (boot && m.boot !== boot) return location.reload();   // serveur redémarré
+    if (boot && m.boot !== boot) return location.reload();   // serveur redémarré ou nouvelle version
     boot = m.boot;
     if (m.kind === 'web') location.reload();                   // page modifiée
-    else if (m.kind === 'ascii') refreshList();                // animation modifiée
+    else if (m.kind === 'ascii') worker.postMessage({ type: 'sync' });  // animation modifiée : rechargée dans Python
   };
   // si le serveur redémarre, EventSource se reconnecte tout seul
 }
 
-(async () => {
-  measure();
-  list = await (await fetch('/api/list')).json();
-  // l'URL reste manon.estv.fr ; après un rechargement on revient sur la même animation
-  let want = null;
-  try { want = sessionStorage.getItem('ascii'); } catch {}
-  cur = Math.max(0, list.findIndex(x => x.id === want));
-  play();
-  requestAnimationFrame(loop);
-  live();
-})();
+measure();
+requestAnimationFrame(loop);
+live();
 </script>
 </body>
 </html>
