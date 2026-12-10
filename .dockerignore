@@ -1,0 +1,11 @@
+.git
+.github
+.env
+deploy
+docs
+backups
+data
+**/__pycache__
+terminal.py
+Caddyfile.snippet
+README.md

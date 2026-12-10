@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>ascii</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    height: 100%; background: #000; overflow: hidden;
+    overscroll-behavior: none; user-select: none; -webkit-user-select: none;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  nav {
+    position: fixed; left: 50%; transform: translateX(-50%); z-index: 1;
+    top: max(8px, env(safe-area-inset-top));
+    display: flex; gap: 24px;
+  }
+  nav button {
+    min-width: 48px; min-height: 48px; padding: 0 8px;
+    background: none; border: 0; cursor: pointer; touch-action: manipulation;
+    color: #7c7c7c; font: 28px/1 ui-monospace, Menlo, Consolas, monospace;
+    transition: color .15s, transform .1s;
+  }
+  nav button:hover, nav button:focus-visible { color: #fff; outline: none; }
+  nav button:active { transform: scale(.88); color: #fff; }
+</style>
+</head>
+<body>
+<nav>
+  <button id="prev" aria-label="Précédent">&lt;</button>
+  <button id="next" aria-label="Suivant">&gt;</button>
+</nav>
+<canvas id="c"></canvas>
+<script>
+// Affichage seulement : chaque image est calculée en Python (server.py + asciis/*.py).
+const FONT = 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
+const GLYPHS = '!<>-_\\/[]{}=+*^?#%&@$;:';
+const OUT_MS = 320, IN_MS = 480;          // durée de la transition (sortie / entrée)
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let list = [], cur = 0, es = null, sid = '';
+let geo = null;                 // géométrie de la grille
+let latest = null, firstAt = 0; // dernière image reçue, heure de la première du flux
+let trans = null;               // { from, t0, dir }
+let dirty = true;
+
+/* ───── géométrie : remplit l'écran, lisible aussi sur mobile ───── */
+function measure() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const W = innerWidth, H = innerHeight;
+  const top = document.querySelector('nav').getBoundingClientRect().bottom + 4;
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  ctx.font = `${10 * dpr}px ${FONT}`;
+  const ratio = ctx.measureText('M').width / dpr / 10;   // largeur d'un caractère / taille
+  const byH = (H - top) / 68 / 1.15;                      // ~68 lignes en hauteur
+  const byW = W / (84 * ratio);                           // au moins ~84 colonnes en largeur
+  const font = Math.max(5, Math.min(18, byH, byW));
+  const lh = font * 1.15, cw = font * ratio;
+  const cols = Math.floor(W / cw), rows = Math.floor((H - top) / lh);
+  geo = { dpr, font, lh, cw, cols, rows, x0: (W - cols * cw) / 2, y0: top };
+  dirty = true;
+}
+
+/* ───── dessin d'une image, avec effet glitch pendant les transitions ───── */
+function drawFrame(f, scramble, alpha, shift) {
+  const g = geo;
+  ctx.globalAlpha = alpha;
+  ctx.font = `${g.font * g.dpr}px ${FONT}`;
+  ctx.textBaseline = 'top';
+  const rowShift = new Float32Array(f.h);
+  if (scramble > 0) for (let y = 0; y < f.h; y++) if (Math.random() < scramble * 0.35) rowShift[y] = (Math.random() - 0.5) * 10 * scramble;
+  let k = 0, last = '';
+  for (let i = 0; i < f.t.length; i++) {
+    let ch = f.t[i];
+    if (ch === ' ') continue;
+    const col = f.c.substr(k * 6, 6); k++;
+    if (scramble > 0 && Math.random() < scramble) ch = GLYPHS[(Math.random() * GLYPHS.length) | 0];
+    if (col !== last) { ctx.fillStyle = '#' + col; last = col; }
+    const x = i % f.w, y = (i / f.w) | 0;
+    ctx.fillText(ch, (g.x0 + (x + shift + rowShift[y]) * g.cw) * g.dpr, (g.y0 + y * g.lh) * g.dpr);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const outK = trans ? (now - trans.t0) / OUT_MS : 1;
+  if (!dirty && !trans) return;
+  dirty = false;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (trans && outK < 1) {                         // sortie : l'ancienne image se brouille
+    drawFrame(trans.from, outK, 1 - outK * 0.8, -trans.dir * outK * 8);
+    return;
+  }
+  if (!latest) return;
+  let inK = 1;
+  if (trans) {                                     // entrée : la nouvelle se recompose
+    inK = Math.min(1, (now - Math.max(firstAt, trans.t0 + OUT_MS)) / IN_MS);
+    if (inK >= 1) trans = null;
+  }
+  drawFrame(latest, 1 - inK, 0.25 + 0.75 * inK, trans ? trans.dir * (1 - inK) * 8 : 0);
+}
+
+/* ───── flux d'images ───── */
+function play(dir = 0) {
+  if (es) es.close();
+  if (!list.length) return;
+  if (dir && latest) trans = { from: latest, t0: performance.now(), dir };
+  latest = null;
+  const item = list[cur];
+  history.replaceState(null, '', '#' + item.id);
+  document.title = item.title;
+  canvas.style.cursor = item.cursor || (item.interactive ? 'crosshair' : 'default');
+  queue = [];
+  sid = Math.random().toString(36).slice(2);
+  const q = new URLSearchParams({ id: item.id, cols: geo.cols, rows: geo.rows, aspect: (geo.lh / geo.cw).toFixed(3), sid });
+  es = new EventSource('/stream?' + q);
+  es.onmessage = e => {
+    if (!latest) firstAt = performance.now();
+    latest = JSON.parse(e.data);
+    dirty = true;
+    // vibration demandée par l'animation (Android ; iOS ne la permet pas)
+    if (latest.v && navigator.vibrate && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate(latest.v);
+  };
+}
+
+function go(step) {
+  if (!list.length) return;
+  cur = (cur + step + list.length) % list.length;
+  play(step);
+}
+
+/* ───── entrées : flèches, clavier, glisser (animations interactives) ou balayage ───── */
+document.getElementById('prev').onclick = () => go(-1);
+document.getElementById('next').onclick = () => go(1);
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft') go(-1);
+  if (e.key === 'ArrowRight') go(1);
+});
+
+// Toutes les entrées vont à l'animation (seules les flèches changent d'animation).
+// Envoi par lots, un à la fois, pour garder l'ordre ; les « move » consécutifs sont fusionnés.
+const cell = e => [(e.clientX - geo.x0) / geo.cw, (e.clientY - geo.y0) / geo.lh];
+let queue = [], inflight = false, down = false;
+function push(k, [x, y]) {
+  const last = queue[queue.length - 1];
+  if (k === 'move' && last && last[0] === 'move') queue[queue.length - 1] = [k, x, y];
+  else queue.push([k, x, y]);
+  pump();
+}
+async function pump() {
+  if (inflight || !queue.length) return;
+  inflight = true;
+  const batch = queue.map(([k, x, y]) => [k, +x.toFixed(2), +y.toFixed(2)]);
+  queue = [];
+  try { await fetch('/input?sid=' + sid, { method: 'POST', body: JSON.stringify(batch), keepalive: true }); } catch {}
+  inflight = false;
+  pump();
+}
+canvas.addEventListener('pointerdown', e => {
+  down = true;
+  canvas.setPointerCapture(e.pointerId);
+  push('down', cell(e));
+});
+canvas.addEventListener('pointermove', e => {
+  if (down || e.pointerType === 'mouse') push('move', cell(e));   // survol à la souris aussi
+});
+function release(e) {
+  if (!down) return;
+  down = false;
+  push('up', cell(e));
+  if (e.pointerType !== 'mouse') push('leave', cell(e));        // le doigt s'en va
+}
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+canvas.addEventListener('pointerleave', e => { if (!down) push('leave', cell(e)); });
+
+/* ───── redimensionnement, rotation du téléphone, onglet masqué ───── */
+let resizeTimer = 0;
+addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    const before = geo;
+    measure();
+    // la barre d'adresse mobile qui bouge ne relance pas l'animation
+    if (before.cols !== geo.cols || Math.abs(before.rows - geo.rows) > before.rows * 0.15) play();
+  }, 250);
+});
+addEventListener('hashchange', () => {
+  const i = list.findIndex(x => x.id === location.hash.slice(1));
+  if (i >= 0 && i !== cur) { const step = i > cur ? 1 : -1; cur = i; play(step); }
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (es) es.close(); es = null; }
+  else play();
+});
+
+/* ───── rechargement auto : le serveur prévient quand un fichier change ───── */
+async function refreshList() {
+  const id = list[cur]?.id;
+  list = await (await fetch('/api/list')).json();
+  const i = list.findIndex(x => x.id === id);
+  cur = i >= 0 ? i : Math.min(cur, list.length - 1);
+  play();
+}
+function live() {
+  let boot = null;
+  const src = new EventSource('/live');
+  src.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (boot && m.boot !== boot) return location.reload();   // serveur redémarré
+    boot = m.boot;
+    if (m.kind === 'web') location.reload();                   // page modifiée
+    else if (m.kind === 'ascii') refreshList();                // animation modifiée
+  };
+  // si le serveur redémarre, EventSource se reconnecte tout seul
+}
+
+(async () => {
+  measure();
+  list = await (await fetch('/api/list')).json();
+  const want = location.hash.slice(1);
+  cur = Math.max(0, list.findIndex(x => x.id === want));
+  play();
+  requestAnimationFrame(loop);
+  live();
+})();
+</script>
+</body>
+</html>

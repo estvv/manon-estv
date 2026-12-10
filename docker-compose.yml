@@ -1,0 +1,24 @@
+services:
+  web:
+    build: .
+    container_name: manon-estv
+    restart: unless-stopped
+    expose:
+      - "8000"
+    networks:
+      - caddy_net
+    environment:
+      - APP_COMMIT=${APP_COMMIT:-dev}
+      - MAX_STREAMS=${MAX_STREAMS:-16}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '1.0'
+
+networks:
+  caddy_net:
+    external: true
